@@ -1,6 +1,6 @@
 # dsh-global-proxy-router
 
-一个给 DeepSeek Harness（DSH）/ dsh-go 用的**全局分流代理插件**：在网络层按域名、IP、网段或正则规则，把请求分流到 SOCKS 代理或直连。
+一个给 DeepSeek Harness（DSH）/ dsh-go 用的**全局分流代理插件**：在网络层按域名、IP、网段或正则规则，把请求分流到代理或直连。
 
 一句话：**只在名单里的网址走代理，其他全部直连。**
 
@@ -17,7 +17,7 @@
 ## 工作原理
 
 - 安装为 Node 的**全局网络调度器**（undici global dispatcher）。
-- 每个出站请求经过时，按域名/IP 判断：命中规则 → 走 SOCKS5 代理；未命中 → 直连。
+- 每个出站请求经过时，按域名/IP 判断：命中规则 → 走代理；未命中 → 直连。
 - 所有走 `fetch` 的请求自动生效，包括：模型 API 调用（LLM）、联网搜索、HTTP 类型的 MCP 连接、网页抓取、其他插件的网络请求。
 
 ---
@@ -77,6 +77,18 @@ dsh plugin --profile web add /path/to/dsh-global-proxy-router
 | rules | 分流规则列表 | 见下 |
 | defaultPolicy | 未命中规则时：direct=直连 / proxy=走代理 / block=拒绝 | direct |
 | defaultNode | 默认走哪个节点 | n1 |
+
+### 支持的代理协议
+
+每个节点可选用以下协议之一：
+
+| 协议 | 说明 |
+|---|---|
+| socks5 | SOCKS5 代理（最常用） |
+| http | HTTP 代理（明文连接代理服务器） |
+| https | HTTPS 代理（TLS 连接代理服务器） |
+
+节点还支持可选的用户名 / 密码（代理需要认证时填写）。旧的 socks4 配置会自动回退为 socks5。
 
 ### 规则类型
 

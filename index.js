@@ -18,13 +18,17 @@ export const Config = z.object({
       .description('代理服务器地址，例如 192.168.1.100（请填你自己的）'),
     port: z.number().default(7895)
       .description('代理端口，例如 7895'),
-    socks: z.string().default('socks5')
-      .description('协议：socks5 或 socks4'),
+    protocol: z.string().default('socks5')
+      .description('代理协议：socks5、http 或 https'),
+    user: z.string().default('')
+      .description('代理用户名（可选，代理需要认证时填）'),
+    pass: z.string().default('')
+      .description('代理密码（可选）'),
     enabled: z.boolean().default(true)
       .description('这个节点是否启用'),
   })).description('代理节点：走代理时用哪个服务器')
     .default([
-      { id: 'n1', name: '示例代理', host: '', port: 7895, socks: 'socks5', enabled: true },
+      { id: 'n1', name: '示例代理', host: '', port: 7895, protocol: 'socks5', user: '', pass: '', enabled: true },
     ])
     .volatile(),
   rules: z.array(z.object({
@@ -176,7 +180,7 @@ export function apply(ctx, config) {
 
         'node-add': () => {
           panel.form = 'node'
-          panel.formData = { name: '', host: '', port: 7895, socks: 'socks5', enabled: true }
+          panel.formData = { name: '', host: '', port: 7895, protocol: 'socks5', user: '', pass: '', enabled: true }
           return [refresh]
         },
         'node-save': async (scope, event) => {
@@ -188,7 +192,9 @@ export function apply(ctx, config) {
             id: 'n' + Date.now(),
             name: String(v.name || '').trim() || host,
             host, port,
-            socks: v.socks === 'socks4' ? 'socks4' : 'socks5',
+            protocol: ['socks5', 'http', 'https'].includes(v.protocol) ? v.protocol : 'socks5',
+            user: String(v.user || ''),
+            pass: String(v.pass || ''),
             enabled: true,
           }
           await persistConfig((c) => ({ ...c, nodes: [...(c.nodes || []), node] }))
