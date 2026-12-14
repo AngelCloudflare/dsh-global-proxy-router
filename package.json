@@ -1,0 +1,25 @@
+{
+  "name": "dsh-global-proxy-router",
+  "version": "1.0.0",
+  "description": "DSH / dsh-go 全局分流代理插件：在网络层按域名、IP、网段或正则规则，把请求分流到 SOCKS 代理或直连。",
+  "license": "MIT",
+  "author": "AngelCloudflare",
+  "keywords": ["dsh", "deepseek", "dsh-go", "proxy", "socks5", "router", "分流", "代理"],
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "lib", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg", "README.md", "LICENSE", "NOTICE.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.18.4 <4"
+  }
+}

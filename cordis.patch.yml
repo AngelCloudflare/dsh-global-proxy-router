@@ -1,0 +1,4 @@
+- insert:
+    - id: global-proxy-router
+      name: 'dsh-global-proxy-router'
+      config: {}

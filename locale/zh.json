@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "全局分流代理",
+    "description": "在网络层按域名或 IP 规则分流：命中 github.com 等规则走 SOCKS 代理，其余直连。所有请求自动生效，无需逐个修改端点。",
+    "detail": "docs/DETAIL.md"
+  }
+}

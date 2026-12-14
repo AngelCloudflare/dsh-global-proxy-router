@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Global proxy router",
+    "description": "Route outbound requests by domain or IP at the network layer: matching hosts such as github.com go through a SOCKS proxy, everything else connects directly. Applies to all requests with no per-endpoint setup.",
+    "detail": "docs/DETAIL.md"
+  }
+}
