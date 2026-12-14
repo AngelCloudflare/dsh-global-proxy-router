@@ -16,6 +16,16 @@
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }
   },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "全局分流代理", "en": "Global proxy router" },
+    "icon": "globe",
+    "contributes": {
+      "panels": [
+        { "id": "proxy", "title": "全局分流代理", "icon": "globe", "placement": ["session.tab", "features", "plugin"] }
+      ]
+    }
+  },
   "engines": {
     "dsh": ">=0.3.0-alpha.1 <0.4.0-0"
   },

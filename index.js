@@ -1,7 +1,7 @@
-// 全局分流代理插件。
-// 在网络层按域名/IP 规则分流：命中走 socks5，其余直连。所有 fetch 自动生效。
+// 全局分流代理插件：网络层按域名/IP/正则分流 + dsh-go 原生配置面板。
 import z from '@deepseek-ai/schemastery'
 import { RoutingDispatcher, undici, hostMatches } from './lib/router.js'
+import { panelView, panelData } from './lib/view.js'
 
 export const name = 'global-proxy-router'
 
@@ -9,7 +9,6 @@ export const Config = z.object({
   enabled: z.boolean().default(true)
     .description('总开关：关闭后不装分流，全部走直连')
     .volatile(),
-
   nodes: z.array(z.object({
     id: z.string().default('n1')
       .description('节点编号（规则里用它引用）'),
@@ -28,7 +27,6 @@ export const Config = z.object({
       { id: 'n1', name: '示例代理', host: '', port: 7895, socks: 'socks5', enabled: true },
     ])
     .volatile(),
-
   rules: z.array(z.object({
     type: z.string().default('domain')
       .description('匹配方式：domain=域名后缀（含子域）、exact=精确域名、ip=精确IP、cidr=IP网段、regex=正则表达式'),
@@ -45,64 +43,73 @@ export const Config = z.object({
       { type: 'domain', value: 'google.com', enabled: true },
     ])
     .volatile(),
-
   defaultPolicy: z.string().default('direct')
     .description('没命中任何规则时的处理：direct=直连、proxy=走代理、block=拒绝')
     .volatile(),
-
   defaultNode: z.string().default('n1')
     .description('默认走哪个节点，填节点的编号')
     .volatile(),
 })
 
 const routerByCtx = new WeakMap()
+const WRITE = Symbol.for('cosmokit.volatile.write')
 
-// volatile 字段是 ref：有 .get() 取实时值，否则按普通值
 function readField(v, fallback) {
   if (v === undefined || v === null) return fallback
   if (typeof v === 'object' && typeof v.get === 'function') {
-    try {
-      const r = v.get()
-      return r === undefined ? fallback : r
-    } catch {
-      return fallback
-    }
+    try { const r = v.get(); return r === undefined ? fallback : r } catch { return fallback }
   }
   return v
 }
 
-// 浅拷贝数组及元素（volatile 的 .get() 已返回普通值，无需深拷贝，降低开销）
 function snapshotArray(v) {
   const raw = readField(v, [])
   if (!Array.isArray(raw)) return []
   const out = []
-  for (const item of raw) {
-    out.push(item && typeof item === 'object' ? { ...item } : item)
-  }
+  for (const item of raw) out.push(item && typeof item === 'object' ? { ...item } : item)
   return out
 }
 
 export function apply(ctx, config) {
   const logger = ctx.logger
 
-  const configRef = () => ({
-    enabled: readField(config.enabled, true),
-    nodes: snapshotArray(config.nodes),
-    rules: snapshotArray(config.rules),
-    defaultPolicy: String(readField(config.defaultPolicy, 'direct') || 'direct'),
-    defaultNode: String(readField(config.defaultNode, 'n1') || 'n1'),
-  })
-
-  if (readField(config.enabled, true) === false) {
-    logger?.info?.('[全局分流] 已禁用')
-    return
+  // 配置快照：dispatcher 与面板共用；enabled=false 时返回空配置（全直连）
+  const configRef = () => {
+    const enabled = readField(config.enabled, true)
+    if (enabled === false) return { enabled: false, nodes: [], rules: [], defaultPolicy: 'direct', defaultNode: '' }
+    return {
+      enabled: true,
+      nodes: snapshotArray(config.nodes),
+      rules: snapshotArray(config.rules),
+      defaultPolicy: String(readField(config.defaultPolicy, 'direct') || 'direct'),
+      defaultNode: String(readField(config.defaultNode, 'n1') || 'n1'),
+    }
   }
 
+  // 面板交互状态（内存）
+  const panel = { form: null, formData: {} }
+
+  // 持久化：优先 configEditor（落盘 + volatile in-place 更新），否则内存 volatile 写
+  async function persistConfig(change) {
+    const editor = ctx.get?.('configEditor')
+    const entry = ctx.fiber?.entry
+    if (editor && entry) {
+      await editor.edit(entry, change)
+      return
+    }
+    const next = change(configRef(), {})
+    for (const [k, v] of Object.entries(next)) {
+      if (config[k] && typeof config[k] === 'object' && WRITE in config[k]) {
+        config[k][WRITE](v)
+      }
+    }
+  }
+
+  // 安装全局分流 dispatcher（总是装，configRef 动态决定是否分流）
   const previous = undici.getGlobalDispatcher()
   const router = new RoutingDispatcher(configRef, logger)
   undici.setGlobalDispatcher(router)
   routerByCtx.set(ctx, { router, previous })
-
   const snap = configRef()
   logger?.info?.('[全局分流] 已启用：' + snap.rules.length + ' 条规则、' +
     snap.nodes.length + ' 个节点、未命中默认=' + snap.defaultPolicy)
@@ -110,16 +117,107 @@ export function apply(ctx, config) {
   ctx.effect(() => async () => {
     const rec = routerByCtx.get(ctx)
     if (!rec) return
-    try {
-      if (undici.getGlobalDispatcher() === rec.router) undici.setGlobalDispatcher(rec.previous)
-    } catch {}
+    try { if (undici.getGlobalDispatcher() === rec.router) undici.setGlobalDispatcher(rec.previous) } catch {}
     try { await rec.router.close() } catch {}
     routerByCtx.delete(ctx)
     logger?.info?.('[全局分流] 已恢复原来的网络设置')
   })
+
+  // dsh-go 原生配置面板
+  ctx.inject(['dshGo'], (dgo) => {
+    const refresh = { type: 'refresh', id: 'proxy' }
+    const toast = (text) => ({ toast: text })
+
+    dgo.dshGo.panel('proxy', {
+      view: () => panelView({ cfg: configRef(), form: panel.form, formData: panel.formData }),
+      data: (scope, emit) => {
+        emit(panelData({ cfg: configRef(), form: panel.form, formData: panel.formData }))
+        return () => {}
+      },
+      actions: {
+        'enable': async () => {
+          await persistConfig((c) => ({ ...c, enabled: true }))
+          return [toast('已启用分流'), refresh]
+        },
+        'disable': async () => {
+          await persistConfig((c) => ({ ...c, enabled: false }))
+          return [toast('已停用，全部直连'), refresh]
+        },
+
+        'rule-add': () => {
+          panel.form = 'rule'
+          panel.formData = { type: 'domain', value: '', enabled: true }
+          return [refresh]
+        },
+        'rule-save': async (scope, event) => {
+          const v = (event && event.value && event.value.values) || {}
+          const value = String(v.value || '').trim()
+          if (!value) return [toast('请填匹配内容')]
+          const rule = { type: v.type || 'domain', value, enabled: v.enabled !== false }
+          await persistConfig((c) => ({ ...c, rules: [...(c.rules || []), rule] }))
+          panel.form = null
+          panel.formData = {}
+          return [toast('规则已添加'), refresh]
+        },
+        'rule-delete': async (scope, event) => {
+          const index = event && event.value && event.value.index
+          await persistConfig((c) => {
+            const rules = (c.rules || []).slice()
+            rules.splice(index, 1)
+            return { ...c, rules }
+          })
+          return [toast('规则已删除'), refresh]
+        },
+        'form-cancel': () => {
+          panel.form = null
+          panel.formData = {}
+          return [refresh]
+        },
+
+        'node-add': () => {
+          panel.form = 'node'
+          panel.formData = { name: '', host: '', port: 7895, socks: 'socks5', enabled: true }
+          return [refresh]
+        },
+        'node-save': async (scope, event) => {
+          const v = (event && event.value && event.value.values) || {}
+          const host = String(v.host || '').trim()
+          const port = Number(v.port)
+          if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return [toast('请填有效的地址和端口')]
+          const node = {
+            id: 'n' + Date.now(),
+            name: String(v.name || '').trim() || host,
+            host, port,
+            socks: v.socks === 'socks4' ? 'socks4' : 'socks5',
+            enabled: true,
+          }
+          await persistConfig((c) => ({ ...c, nodes: [...(c.nodes || []), node] }))
+          panel.form = null
+          panel.formData = {}
+          return [toast('节点已添加'), refresh]
+        },
+        'node-delete': async (scope, event) => {
+          const index = event && event.value && event.value.index
+          await persistConfig((c) => {
+            const nodes = (c.nodes || []).slice()
+            nodes.splice(index, 1)
+            return { ...c, nodes }
+          })
+          return [toast('节点已删除'), refresh]
+        },
+
+        'policy-change': async (scope, event) => {
+          const raw = event && event.value
+          const val = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? (raw.value ?? raw.policy) : undefined)
+          if (!['direct', 'proxy', 'block'].includes(val)) return []
+          await persistConfig((c) => ({ ...c, defaultPolicy: val }))
+          return [refresh]
+        },
+      },
+    })
+  })
 }
 
-// 供调试：判断某域名是否走代理
 export function wouldProxy(host, rules) {
   return hostMatches(host, rules)
 }
