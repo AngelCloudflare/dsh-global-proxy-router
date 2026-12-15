@@ -74,6 +74,16 @@ function snapshotArray(v) {
   return out
 }
 
+// 基于现有节点编号生成下一个不冲突的 id（n1、n2、…）
+function nextNodeId(nodes) {
+  let max = 0
+  for (const n of nodes || []) {
+    const m = /^n(\d+)$/.exec(String(n && n.id || ''))
+    if (m) max = Math.max(max, parseInt(m[1], 10))
+  }
+  return 'n' + (max + 1)
+}
+
 export function apply(ctx, config) {
   const logger = ctx.logger
 
@@ -93,15 +103,18 @@ export function apply(ctx, config) {
   // 面板交互状态（内存）
   const panel = { form: null, formData: {} }
 
-  // 持久化：优先 configEditor（落盘 + volatile in-place 更新），否则内存 volatile 写
-  async function persistConfig(change) {
+  // 持久化：以 configRef() 的完整配置为基准做变更，避免字段丢失。
+  // 优先 configEditor（落盘 + volatile in-place 更新），否则回退内存 volatile 写。
+  async function persistConfig(mutate) {
+    const base = configRef()
+    const next = mutate(base)
+    if (!next || typeof next !== 'object') return
     const editor = ctx.get?.('configEditor')
     const entry = ctx.fiber?.entry
     if (editor && entry) {
-      await editor.edit(entry, change)
+      await editor.edit(entry, (current) => ({ ...(current && typeof current === 'object' ? current : {}), ...next }))
       return
     }
-    const next = change(configRef(), {})
     for (const [k, v] of Object.entries(next)) {
       if (config[k] && typeof config[k] === 'object' && WRITE in config[k]) {
         config[k][WRITE](v)
@@ -140,11 +153,11 @@ export function apply(ctx, config) {
       },
       actions: {
         'enable': async () => {
-          await persistConfig((c) => ({ ...c, enabled: true }))
+          await persistConfig((base) => ({ ...base, enabled: true }))
           return [toast('已启用分流'), refresh]
         },
         'disable': async () => {
-          await persistConfig((c) => ({ ...c, enabled: false }))
+          await persistConfig((base) => ({ ...base, enabled: false }))
           return [toast('已停用，全部直连'), refresh]
         },
 
@@ -158,17 +171,21 @@ export function apply(ctx, config) {
           const value = String(v.value || '').trim()
           if (!value) return [toast('请填匹配内容')]
           const rule = { type: v.type || 'domain', value, enabled: v.enabled !== false }
-          await persistConfig((c) => ({ ...c, rules: [...(c.rules || []), rule] }))
+          await persistConfig((base) => ({ ...base, rules: [...(base.rules || []), rule] }))
           panel.form = null
           panel.formData = {}
           return [toast('规则已添加'), refresh]
         },
         'rule-delete': async (scope, event) => {
-          const index = event && event.value && event.value.index
-          await persistConfig((c) => {
-            const rules = (c.rules || []).slice()
+          const index = Number(event && event.value && event.value.index)
+          const cur = configRef()
+          if (!Number.isInteger(index) || index < 0 || index >= (cur.rules || []).length) {
+            return [toast('该规则已不存在')]
+          }
+          await persistConfig((base) => {
+            const rules = (base.rules || []).slice()
             rules.splice(index, 1)
-            return { ...c, rules }
+            return { ...base, rules }
           })
           return [toast('规则已删除'), refresh]
         },
@@ -189,7 +206,7 @@ export function apply(ctx, config) {
           const port = Number(v.port)
           if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return [toast('请填有效的地址和端口')]
           const node = {
-            id: 'n' + Date.now(),
+            id: nextNodeId(configRef().nodes),
             name: String(v.name || '').trim() || host,
             host, port,
             protocol: ['socks5', 'http', 'https'].includes(v.protocol) ? v.protocol : 'socks5',
@@ -197,17 +214,25 @@ export function apply(ctx, config) {
             pass: String(v.pass || ''),
             enabled: true,
           }
-          await persistConfig((c) => ({ ...c, nodes: [...(c.nodes || []), node] }))
+          await persistConfig((base) => ({ ...base, nodes: [...(base.nodes || []), node] }))
           panel.form = null
           panel.formData = {}
           return [toast('节点已添加'), refresh]
         },
         'node-delete': async (scope, event) => {
-          const index = event && event.value && event.value.index
-          await persistConfig((c) => {
-            const nodes = (c.nodes || []).slice()
-            nodes.splice(index, 1)
-            return { ...c, nodes }
+          const index = Number(event && event.value && event.value.index)
+          const cur = configRef()
+          if (!Number.isInteger(index) || index < 0 || index >= (cur.nodes || []).length) {
+            return [toast('该节点已不存在')]
+          }
+          await persistConfig((base) => {
+            const nodes = (base.nodes || []).slice()
+            const removed = nodes.splice(index, 1)[0]
+            let defaultNode = base.defaultNode
+            if (removed && removed.id === defaultNode) {
+              defaultNode = nodes.length ? nodes[0].id : 'n1'
+            }
+            return { ...base, nodes, defaultNode }
           })
           return [toast('节点已删除'), refresh]
         },
@@ -216,7 +241,7 @@ export function apply(ctx, config) {
           const raw = event && event.value
           const val = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? (raw.value ?? raw.policy) : undefined)
           if (!['direct', 'proxy', 'block'].includes(val)) return []
-          await persistConfig((c) => ({ ...c, defaultPolicy: val }))
+          await persistConfig((base) => ({ ...base, defaultPolicy: val }))
           return [refresh]
         },
       },
