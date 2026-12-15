@@ -4,6 +4,10 @@
   "description": "DSH / dsh-go 全局分流代理插件：在网络层按域名、IP、网段或正则规则，把请求分流到 SOCKS 代理或直连。",
   "license": "MIT",
   "author": "AngelCloudflare",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AngelCloudflare/dsh-global-proxy-router.git"
+  },
   "keywords": ["dsh", "deepseek", "dsh-go", "proxy", "socks5", "router", "分流", "代理"],
   "type": "module",
   "main": "index.js",
